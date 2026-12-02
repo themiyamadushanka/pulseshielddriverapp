@@ -1,0 +1,138 @@
+{
+  "entities": {
+    "AmbulanceUnit": {
+      "title": "AmbulanceUnit",
+      "description": "Live 1990 Suwaseriya ambulance telemetry document keyed by unitId (e.g. 1990-A1), shared with the Admin Dispatch website.",
+      "type": "object",
+      "properties": {
+        "unitId": {
+          "type": "string",
+          "description": "Ambulance unit callsign matching the document ID (e.g. 1990-A1)."
+        },
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the driver operating this unit."
+        },
+        "driverName": {
+          "type": "string",
+          "description": "Display name of the ambulance driver."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["FREE", "IN_TRIP", "OFFLINE"],
+          "description": "Live ambulance availability status."
+        },
+        "lat": {
+          "type": "number",
+          "description": "WGS84 latitude in degrees (-90 to 90)."
+        },
+        "lng": {
+          "type": "number",
+          "description": "WGS84 longitude in degrees (-180 to 180)."
+        },
+        "activePatientId": {
+          "type": "string",
+          "description": "Nullable ID of the currently allocated patient in patients/{patientId}."
+        },
+        "hasUnreadDispatch": {
+          "type": "boolean",
+          "description": "True when Admin has dispatched a new mission that the driver has not yet acknowledged."
+        },
+        "assignedMission": {
+          "type": "object",
+          "description": "Nullable embedded mission snapshot assigned by Admin Dispatch containing patientId, patientName, emergencyType, notes, severity, lat, lng, assignedAt."
+        },
+        "lastUpdated": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on every write."
+        }
+      },
+      "required": [
+        "unitId",
+        "userId",
+        "driverName",
+        "status",
+        "lat",
+        "lng",
+        "hasUnreadDispatch",
+        "lastUpdated"
+      ]
+    },
+    "Patient": {
+      "title": "Patient",
+      "description": "Emergency patient dispatch record shared with the 1990 Admin Dispatch website.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Optional creator UID."
+        },
+        "assignedUnitId": {
+          "type": "string",
+          "description": "Unit ID of the dispatched ambulance (e.g. 1990-A1)."
+        },
+        "assignedDriverUid": {
+          "type": "string",
+          "description": "Optional Firebase UID of the dispatched ambulance driver."
+        },
+        "patientName": {
+          "type": "string",
+          "description": "Patient name or bus/vehicle identifier."
+        },
+        "emergencyType": {
+          "type": "string",
+          "description": "Emergency classification such as Road Accident or Cardiac Arrest."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional clinical or scene notes."
+        },
+        "severity": {
+          "type": "string",
+          "description": "Optional severity level such as CRITICAL or HIGH."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Patient location latitude."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Patient location longitude."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "DISPATCHED", "EN_ROUTE", "ARRIVED", "COMPLETED"],
+          "description": "Live mission lifecycle status synced between Driver App and Admin Console."
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written when the driver completes the mission."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on each progress transition."
+        }
+      },
+      "required": [
+        "status"
+      ]
+    }
+  },
+  "firestore": {
+    "/ambulances/{unitId}": {
+      "schema": {
+        "$ref": "#/entities/AmbulanceUnit"
+      },
+      "description": "Live ambulance driver telemetry and persistent assigned mission state."
+    },
+    "/patients/{patientId}": {
+      "schema": {
+        "$ref": "#/entities/Patient"
+      },
+      "description": "Patient dispatch status records updated during mission progress."
+    }
+  }
+}

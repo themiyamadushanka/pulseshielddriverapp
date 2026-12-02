@@ -1,0 +1,6 @@
+{
+  "name": "PulseShield 1990",
+  "description": "Real-time ambulance driver telemetry, 1990 Suwa Seriya dispatch map, and Gemini AI nearest-ambulance allocator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
