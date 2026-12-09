@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AmbulanceStatus
 import com.example.data.AmbulanceUnit
+import com.example.data.AssignedMission
 import com.example.data.DriverPreferences
 import com.example.data.GpsCoordinate
 import com.example.data.PatientRecord
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -38,12 +40,20 @@ sealed interface StreamState<out T> {
 @OptIn(ExperimentalCoroutinesApi::class)
 class PulseShieldViewModel(
     private val repository: PulseShieldDataSource,
+    private val currentUserId: String,
     initialUnitId: String,
     initialDriverName: String,
-    val isGuestMode: Boolean = false
+    val isGuestMode: Boolean = false,
+    initialAcknowledgedMissionId: String? = null,
+    private val onAcknowledgedMissionPersisted: (String?) -> Unit = {},
+    private val onIdentityPersisted: (String, String) -> Unit = { _, _ -> }
 ) : ViewModel() {
 
-    private val _unitId = MutableStateFlow(DriverPreferences.sanitizeUnitId(initialUnitId))
+    private val defaultUniqueUnitId = DriverPreferences.defaultUnitIdForUser(currentUserId)
+
+    private val _unitId = MutableStateFlow(
+        DriverPreferences.sanitizeUnitId(initialUnitId, fallback = defaultUniqueUnitId)
+    )
     val unitId: StateFlow<String> = _unitId.asStateFlow()
 
     private val _driverName = MutableStateFlow(initialDriverName.trim().ifBlank { "1990 Driver" })
@@ -70,22 +80,66 @@ class PulseShieldViewModel(
     val mapFocusTarget: StateFlow<GpsCoordinate?> = _mapFocusTarget.asStateFlow()
 
     private val _localPatientStatus = MutableStateFlow<PatientStatus?>(null)
+    private val _acknowledgedMissionId = MutableStateFlow(initialAcknowledgedMissionId)
+    private val _pendingAckMissionId = MutableStateFlow<String?>(null)
+
+    private val _hasExistingCloudUnit = MutableStateFlow<Boolean?>(null)
+    val hasExistingCloudUnit: StateFlow<Boolean?> = _hasExistingCloudUnit.asStateFlow()
 
     private var hasReceivedFirstRealFix = false
     private var hasSyncedUnitOnce = false
     private var lastGpsBroadcastMillis = 0L
 
+    init {
+        if (!isGuestMode) {
+            viewModelScope.launch {
+                val res = repository.findMyExistingUnit()
+                val existing = res.getOrNull()
+                if (existing != null) {
+                    val foundUnit = DriverPreferences.sanitizeUnitId(
+                        existing.effectiveUnitId,
+                        fallback = defaultUniqueUnitId
+                    )
+                    val foundName = existing.driverName.trim().take(80).ifBlank { _driverName.value }
+                    _unitId.value = foundUnit
+                    _driverName.value = foundName
+                    onIdentityPersisted(foundUnit, foundName)
+                    _hasExistingCloudUnit.value = true
+                } else {
+                    _hasExistingCloudUnit.value = false
+                }
+            }
+        } else {
+            _hasExistingCloudUnit.value = true
+        }
+    }
+
     val myUnitState: StateFlow<StreamState<AmbulanceUnit?>> =
         _unitId
             .flatMapLatest { id ->
                 repository.observeMyUnit(id)
-                    .map<AmbulanceUnit?, StreamState<AmbulanceUnit?>> { StreamState.Success(it) }
+                    .map<AmbulanceUnit?, StreamState<AmbulanceUnit?>> { unit ->
+                        // Clear optimistic ack gate once server confirms hasUnreadDispatch == false
+                        if (unit?.hasUnreadDispatch != true && _pendingAckMissionId.value != null) {
+                            _pendingAckMissionId.value = null
+                        }
+                        StreamState.Success(unit)
+                    }
                     .catch { error ->
                         val firestoreError = unwrapFirestoreError(error)
                         if (firestoreError == null && error is CancellationException) throw error
                         val root = firestoreError ?: error
                         Log.w(TAG, "Error observing unit $id", root)
-                        emit(StreamState.Error(root.message ?: "Failed to sync ambulance telemetry"))
+                        if (firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                            id != defaultUniqueUnitId
+                        ) {
+                            _unitId.value = defaultUniqueUnitId
+                            onIdentityPersisted(defaultUniqueUnitId, _driverName.value)
+                            _actionMessage.value = "Unit $id belongs to another driver — switched to $defaultUniqueUnitId"
+                            emit(StreamState.Loading)
+                        } else {
+                            emit(StreamState.Error(root.message ?: "Failed to sync ambulance telemetry"))
+                        }
                     }
             }
             .stateIn(
@@ -98,7 +152,7 @@ class PulseShieldViewModel(
         myUnitState
             .map { state ->
                 val unit = (state as? StreamState.Success)?.data
-                unit?.assignedMission?.patientId ?: unit?.activePatientId
+                unit?.assignedMission?.patientId ?: unit?.activePatientId ?: unit?.dispatchId
             }
             .distinctUntilChanged()
             .flatMapLatest { patientId ->
@@ -120,6 +174,156 @@ class PulseShieldViewModel(
                 started = SharingStarted.WhileSubscribed(5000L),
                 initialValue = null
             )
+
+    private val fallbackAssignedRecordState: StateFlow<PatientRecord?> =
+        _unitId
+            .flatMapLatest { id ->
+                repository.observeAssignedMissionFallback(id)
+                    .catch { error ->
+                        val firestoreError = unwrapFirestoreError(error)
+                        if (firestoreError == null && error is CancellationException) throw error
+                        Log.w(TAG, "Fallback assignment observer skipped for $id", firestoreError ?: error)
+                        emit(null)
+                    }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = null
+            )
+
+    /**
+     * Unified active mission resolver: merges ambulances/{unitId}.assignedMission,
+     * ambulances/{unitId}.activePatientId -> patients/{id}, and fallback live queries on
+     * patients / dispatches so ANY Module 2 dispatch format triggers immediately on the driver app.
+     */
+    val resolvedMissionState: StateFlow<AssignedMission?> =
+        combine(
+            myUnitState,
+            activePatientState,
+            fallbackAssignedRecordState,
+            _localGps
+        ) { unitStream, activePatient, fallbackRecord, gps ->
+            val unit = (unitStream as? StreamState.Success)?.data
+            val fallbackCoord = gps ?: unit?.gps ?: LocationTracker.defaultSimulatedCoordinate()
+
+            val embedded = unit?.assignedMission
+            if (embedded != null) {
+                val matchingPatient = activePatient?.takeIf {
+                    it.id == embedded.patientId || it.effectivePatientId == embedded.patientId
+                } ?: fallbackRecord?.takeIf {
+                    it.id == embedded.patientId || it.effectivePatientId == embedded.patientId
+                }
+                val resolvedLat = when {
+                    embedded.hasExplicitCoords -> embedded.lat
+                    matchingPatient?.lat != null -> matchingPatient.lat
+                    else -> embedded.lat
+                }
+                val resolvedLng = when {
+                    embedded.hasExplicitCoords -> embedded.lng
+                    matchingPatient?.lng != null -> matchingPatient.lng
+                    else -> embedded.lng
+                }
+                val resolvedName = if (embedded.patientName == "Assigned Patient" && !matchingPatient?.patientName.isNullOrBlank()) {
+                    matchingPatient!!.patientName!!
+                } else {
+                    embedded.patientName
+                }
+                val resolvedType = if (embedded.emergencyType == "Emergency Dispatch" && !matchingPatient?.emergencyType.isNullOrBlank()) {
+                    matchingPatient!!.emergencyType!!
+                } else {
+                    embedded.emergencyType
+                }
+                val resolvedDispatchId = embedded.dispatchDocId
+                    ?: unit.dispatchId
+                    ?: matchingPatient?.takeIf { it.isDispatchDoc }?.id
+
+                embedded.copy(
+                    patientName = resolvedName,
+                    emergencyType = resolvedType,
+                    notes = embedded.notes ?: matchingPatient?.notes,
+                    severity = embedded.severity ?: matchingPatient?.severity,
+                    lat = resolvedLat,
+                    lng = resolvedLng,
+                    hasExplicitCoords = embedded.hasExplicitCoords || (matchingPatient?.lat != null && matchingPatient.lng != null),
+                    dispatchDocId = resolvedDispatchId
+                )
+            } else {
+                val pointerId = unit?.activePatientId ?: unit?.dispatchId
+                if (!pointerId.isNullOrBlank()) {
+                    val rec = activePatient ?: fallbackRecord
+                    if (rec != null && rec.parsedStatus == PatientStatus.COMPLETED && unit?.hasUnreadDispatch != true) {
+                        null
+                    } else if (rec != null) {
+                        rec.toAssignedMission(fallbackCoord, unit?.dispatchId)
+                    } else {
+                        AssignedMission(
+                            patientId = pointerId,
+                            patientName = "Incoming Patient",
+                            emergencyType = "1990 Emergency Dispatch",
+                            lat = fallbackCoord.lat,
+                            lng = fallbackCoord.lng,
+                            hasExplicitCoords = false,
+                            dispatchDocId = unit?.dispatchId
+                        )
+                    }
+                } else if (fallbackRecord != null && fallbackRecord.parsedStatus != PatientStatus.COMPLETED) {
+                    fallbackRecord.toAssignedMission(fallbackCoord, unit?.dispatchId)
+                } else {
+                    null
+                }
+            }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = null
+        )
+
+    val effectivePatientStatusState: StateFlow<PatientStatus> =
+        combine(
+            activePatientState,
+            fallbackAssignedRecordState,
+            _localPatientStatus
+        ) { activePatient, fallbackRecord, localStatus ->
+            localStatus
+                ?: activePatient?.parsedStatus
+                ?: fallbackRecord?.parsedStatus
+                ?: PatientStatus.DISPATCHED
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = PatientStatus.DISPATCHED
+        )
+
+    /**
+     * Triggers the urgent Incoming Dispatch Alert Modal + repeating alarm whenever:
+     * 1) ambulances/{unitId}.hasUnreadDispatch == true, OR
+     * 2) A newly arrived Module 2 dispatch (status DISPATCHED/PENDING) has not yet been acknowledged
+     *    by the driver — even if Module 2 did not explicitly set hasUnreadDispatch = true.
+     */
+    val hasUnreadDispatchState: StateFlow<Boolean> =
+        combine(
+            myUnitState,
+            resolvedMissionState,
+            effectivePatientStatusState,
+            _acknowledgedMissionId,
+            _pendingAckMissionId
+        ) { unitStream, mission, patientStatus, ackedId, pendingAckId ->
+            if (mission == null) return@combine false
+            if (pendingAckId == mission.patientId) return@combine false
+
+            val unit = (unitStream as? StreamState.Success)?.data
+            if (unit?.hasUnreadDispatch == true) return@combine true
+
+            val alreadyAcked = ackedId == mission.patientId
+            if (alreadyAcked) return@combine false
+
+            patientStatus == PatientStatus.DISPATCHED || patientStatus == PatientStatus.PENDING
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = false
+        )
 
     val localPatientStatus: StateFlow<PatientStatus?> = _localPatientStatus.asStateFlow()
 
@@ -148,7 +352,11 @@ class PulseShieldViewModel(
         }
 
         val currentUnit = (myUnitState.value as? StreamState.Success)?.data
-        val status = currentUnit?.parsedStatus ?: AmbulanceStatus.FREE
+        val status = if (resolvedMissionState.value != null) {
+            AmbulanceStatus.IN_TRIP
+        } else {
+            currentUnit?.parsedStatus ?: AmbulanceStatus.FREE
+        }
         if (status == AmbulanceStatus.OFFLINE) return
 
         val now = System.currentTimeMillis()
@@ -169,7 +377,8 @@ class PulseShieldViewModel(
                     unitId = _unitId.value,
                     driverName = _driverName.value,
                     status = status,
-                    gps = gps
+                    gps = gps,
+                    activePatientId = resolvedMissionState.value?.patientId
                 )
             }
             if (res.isFailure) {
@@ -221,7 +430,11 @@ class PulseShieldViewModel(
             _mapFocusTarget.value = coord
         }
         val currentUnit = (myUnitState.value as? StreamState.Success)?.data
-        val status = currentUnit?.parsedStatus ?: AmbulanceStatus.FREE
+        val status = if (resolvedMissionState.value != null) {
+            AmbulanceStatus.IN_TRIP
+        } else {
+            currentUnit?.parsedStatus ?: AmbulanceStatus.FREE
+        }
         if (status == AmbulanceStatus.OFFLINE) return
 
         lastGpsBroadcastMillis = System.currentTimeMillis()
@@ -239,7 +452,8 @@ class PulseShieldViewModel(
                     unitId = _unitId.value,
                     driverName = _driverName.value,
                     status = status,
-                    gps = coord
+                    gps = coord,
+                    activePatientId = resolvedMissionState.value?.patientId
                 )
             }
             if (res.isFailure) {
@@ -251,7 +465,7 @@ class PulseShieldViewModel(
 
     fun setDriverStatus(newStatus: AmbulanceStatus) {
         val currentUnit = (myUnitState.value as? StreamState.Success)?.data
-        if (currentUnit?.hasActiveMission == true && newStatus != AmbulanceStatus.IN_TRIP) {
+        if (resolvedMissionState.value != null && newStatus != AmbulanceStatus.IN_TRIP) {
             _actionMessage.value = "Active mission locked — complete trip first."
             return
         }
@@ -281,22 +495,20 @@ class PulseShieldViewModel(
 
     fun updateIdentity(newUnitId: String, newDriverName: String) {
         val currentUnit = (myUnitState.value as? StreamState.Success)?.data
-        val cleanUnit = DriverPreferences.sanitizeUnitId(newUnitId)
+        val cleanUnit = DriverPreferences.sanitizeUnitId(newUnitId, fallback = defaultUniqueUnitId)
         val cleanDriver = newDriverName.trim().take(80).ifBlank { _driverName.value }
 
-        if (currentUnit?.hasActiveMission == true && cleanUnit != _unitId.value) {
+        if (resolvedMissionState.value != null && cleanUnit != _unitId.value) {
             _actionMessage.value = "Finish the active mission before switching units."
             return
         }
 
         val prevUnit = _unitId.value
         val currentStatus = currentUnit?.parsedStatus ?: AmbulanceStatus.FREE
-        _unitId.value = cleanUnit
-        _driverName.value = cleanDriver
-        hasSyncedUnitOnce = false
+        val effectiveGps = _localGps.value ?: currentUnit?.gps
 
-        val effectiveGps = _localGps.value ?: currentUnit?.gps ?: return
         viewModelScope.launch {
+            _isBusy.value = true
             val res = repository.updateDriverIdentity(
                 previousUnitId = prevUnit,
                 newUnitId = cleanUnit,
@@ -304,23 +516,36 @@ class PulseShieldViewModel(
                 status = currentStatus,
                 gps = effectiveGps
             )
+            _isBusy.value = false
             if (res.isSuccess) {
-                hasSyncedUnitOnce = true
-                _actionMessage.value = "Unit $cleanUnit • $cleanDriver saved"
+                _unitId.value = cleanUnit
+                _driverName.value = cleanDriver
+                hasSyncedUnitOnce = effectiveGps != null
+                onIdentityPersisted(cleanUnit, cleanDriver)
+                _actionMessage.value = "Saved: $cleanUnit • $cleanDriver"
             } else {
                 _actionMessage.value = res.exceptionOrNull()?.localizedMessage
-                    ?: "Could not update driver identity."
+                    ?: "Could not update driver profile."
             }
         }
     }
 
     fun acknowledgeDispatch() {
+        val mission = resolvedMissionState.value
+        if (mission != null) {
+            _acknowledgedMissionId.value = mission.patientId
+            _pendingAckMissionId.value = mission.patientId
+            onAcknowledgedMissionPersisted(mission.patientId)
+        }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.acknowledgeDispatch(_unitId.value)
+            val res = repository.acknowledgeDispatch(
+                unitId = _unitId.value,
+                mission = mission,
+                dispatchDocId = mission?.dispatchDocId
+            )
             _isBusy.value = false
             if (res.isSuccess) {
-                val mission = (myUnitState.value as? StreamState.Success)?.data?.assignedMission
                 if (mission != null) {
                     _mapFocusTarget.value = mission.gps
                 }
@@ -333,9 +558,14 @@ class PulseShieldViewModel(
     }
 
     fun markEnRoute(patientId: String) {
+        val dispatchDocId = resolvedMissionState.value?.dispatchDocId
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.updatePatientStatus(patientId, PatientStatus.EN_ROUTE)
+            val res = repository.updatePatientStatus(
+                patientId = patientId,
+                status = PatientStatus.EN_ROUTE,
+                dispatchDocId = dispatchDocId
+            )
             _isBusy.value = false
             if (res.isSuccess) {
                 _localPatientStatus.value = PatientStatus.EN_ROUTE
@@ -348,9 +578,14 @@ class PulseShieldViewModel(
     }
 
     fun markArrivedAtPatient(patientId: String) {
+        val dispatchDocId = resolvedMissionState.value?.dispatchDocId
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.updatePatientStatus(patientId, PatientStatus.ARRIVED)
+            val res = repository.updatePatientStatus(
+                patientId = patientId,
+                status = PatientStatus.ARRIVED,
+                dispatchDocId = dispatchDocId
+            )
             _isBusy.value = false
             if (res.isSuccess) {
                 _localPatientStatus.value = PatientStatus.ARRIVED
@@ -363,15 +598,20 @@ class PulseShieldViewModel(
     }
 
     fun completeTrip(patientId: String) {
+        val dispatchDocId = resolvedMissionState.value?.dispatchDocId
         viewModelScope.launch {
             _isBusy.value = true
             val res = repository.completeTrip(
                 unitId = _unitId.value,
-                patientId = patientId
+                patientId = patientId,
+                dispatchDocId = dispatchDocId
             )
             _isBusy.value = false
             if (res.isSuccess) {
                 _localPatientStatus.value = null
+                _acknowledgedMissionId.value = null
+                _pendingAckMissionId.value = null
+                onAcknowledgedMissionPersisted(null)
                 _localGps.value?.let { _mapFocusTarget.value = it }
                 _actionMessage.value = "Mission completed. Unit is FREE."
             } else {
@@ -394,6 +634,22 @@ class PulseShieldViewModel(
             }
         }
     }
+
+    private fun PatientRecord.toAssignedMission(
+        fallbackCoord: GpsCoordinate,
+        unitDispatchId: String?
+    ): AssignedMission = AssignedMission(
+        patientId = effectivePatientId,
+        patientName = patientName?.takeIf { it.isNotBlank() } ?: "Assigned Patient",
+        emergencyType = emergencyType?.takeIf { it.isNotBlank() } ?: "1990 Emergency Dispatch",
+        notes = notes?.takeIf { it.isNotBlank() },
+        severity = severity?.takeIf { it.isNotBlank() },
+        lat = lat ?: fallbackCoord.lat,
+        lng = lng ?: fallbackCoord.lng,
+        assignedAt = updatedAt,
+        hasExplicitCoords = lat != null && lng != null,
+        dispatchDocId = if (isDispatchDoc) id else unitDispatchId
+    )
 
     private fun unwrapFirestoreError(error: Throwable): FirebaseFirestoreException? =
         generateSequence(error) { it.cause }

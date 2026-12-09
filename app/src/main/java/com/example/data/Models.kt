@@ -23,10 +23,11 @@ enum class AmbulanceStatus {
     OFFLINE;
 
     companion object {
-        fun fromRaw(raw: String?): AmbulanceStatus = when {
-            raw.equals("FREE", ignoreCase = true) -> FREE
-            raw.equals("IN_TRIP", ignoreCase = true) || raw.equals("ON_TRIP", ignoreCase = true) -> IN_TRIP
-            raw.equals("OFFLINE", ignoreCase = true) -> OFFLINE
+        fun fromRaw(raw: String?): AmbulanceStatus = when (raw?.trim()?.uppercase()) {
+            "FREE", "AVAILABLE", "IDLE", "ONLINE", "READY" -> FREE
+            "IN_TRIP", "ON_TRIP", "DISPATCHED", "ASSIGNED", "BUSY",
+            "EN_ROUTE", "ARRIVED", "ACTIVE", "ON_MISSION", "OCCUPIED" -> IN_TRIP
+            "OFFLINE", "INACTIVE", "UNAVAILABLE" -> OFFLINE
             else -> OFFLINE
         }
     }
@@ -40,8 +41,14 @@ enum class PatientStatus {
     COMPLETED;
 
     companion object {
-        fun fromRaw(raw: String?): PatientStatus =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: DISPATCHED
+        fun fromRaw(raw: String?): PatientStatus = when (raw?.trim()?.uppercase()) {
+            "PENDING", "WAITING", "NEW", "OPEN" -> PENDING
+            "DISPATCHED", "ASSIGNED", "ALLOCATED", "ACCEPTED" -> DISPATCHED
+            "EN_ROUTE", "ON_THE_WAY", "IN_TRANSIT", "IN_PROGRESS", "ON_TRIP", "IN_TRIP" -> EN_ROUTE
+            "ARRIVED", "ON_SCENE", "AT_SCENE" -> ARRIVED
+            "COMPLETED", "RESOLVED", "CLOSED", "DONE", "CANCELLED", "CANCELED" -> COMPLETED
+            else -> DISPATCHED
+        }
     }
 }
 
@@ -62,7 +69,9 @@ data class AssignedMission(
     val severity: String? = null,
     val lat: Double = DEFAULT_LAT,
     val lng: Double = DEFAULT_LNG,
-    val assignedAt: Timestamp? = null
+    val assignedAt: Timestamp? = null,
+    val hasExplicitCoords: Boolean = true,
+    val dispatchDocId: String? = null
 ) {
     val gps: GpsCoordinate
         get() = GpsCoordinate(lat = lat, lng = lng)
@@ -79,12 +88,13 @@ data class AmbulanceUnit(
     val lat: Double = DEFAULT_LAT,
     val lng: Double = DEFAULT_LNG,
     val activePatientId: String? = null,
+    val dispatchId: String? = null,
     val hasUnreadDispatch: Boolean = false,
     val assignedMission: AssignedMission? = null,
     @ServerTimestamp val lastUpdated: Timestamp? = null
 ) {
     val parsedStatus: AmbulanceStatus
-        get() = if (assignedMission != null) AmbulanceStatus.IN_TRIP else AmbulanceStatus.fromRaw(status)
+        get() = if (hasActiveMission) AmbulanceStatus.IN_TRIP else AmbulanceStatus.fromRaw(status)
 
     val effectiveUnitId: String
         get() = unitId.ifBlank { id.ifBlank { "1990-A1" } }
@@ -93,13 +103,15 @@ data class AmbulanceUnit(
         get() = GpsCoordinate(lat = lat, lng = lng)
 
     val hasActiveMission: Boolean
-        get() = assignedMission != null
+        get() = assignedMission != null || !activePatientId.isNullOrBlank() || !dispatchId.isNullOrBlank()
 }
 
 @Keep
 @IgnoreExtraProperties
 data class PatientRecord(
     @DocumentId val id: String = "",
+    val linkedPatientId: String? = null,
+    val sourceCollection: String = "patients",
     val patientName: String? = null,
     val emergencyType: String? = null,
     val notes: String? = null,
@@ -107,11 +119,19 @@ data class PatientRecord(
     val lat: Double? = null,
     val lng: Double? = null,
     val status: String = PatientStatus.DISPATCHED.name,
+    val hasUnreadDispatch: Boolean? = null,
+    val acknowledged: Boolean? = null,
     @ServerTimestamp val completedAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val parsedStatus: PatientStatus
         get() = PatientStatus.fromRaw(status)
+
+    val effectivePatientId: String
+        get() = linkedPatientId?.takeIf { it.isNotBlank() } ?: id
+
+    val isDispatchDoc: Boolean
+        get() = sourceCollection == "dispatches"
 }
 
 object GeoUtils {

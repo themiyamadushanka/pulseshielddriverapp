@@ -211,8 +211,8 @@ fun CartoLightMap(
         }
     }
 
-    // Smoothly frame both ambulance and patient when a new mission arrives
-    LaunchedEffect(assignedMission?.patientId) {
+    // Smoothly frame both ambulance and patient when a new mission arrives or its real coords resolve
+    LaunchedEffect(assignedMission?.patientId, assignedMission?.hasExplicitCoords, assignedMission?.lat, assignedMission?.lng) {
         if (assignedMission != null) {
             if (ambulanceGps != null) {
                 centerLat = (ambulanceGps.lat + assignedMission.lat) / 2.0

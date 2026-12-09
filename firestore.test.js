@@ -332,3 +332,273 @@ test("Full Admin Dispatch -> Driver Acknowledge -> EN_ROUTE -> ARRIVED -> Atomic
     })
   );
 });
+
+test("Module 2 dispatch variants: activePatientId-only update, DISPATCHED status, dispatches collection, and assignedDriverUid list queries", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db
+      .collection("ambulances")
+      .doc("1990-A1")
+      .set(validAmbulancePayload("1990-A1", DRIVER_A_UID));
+    await db
+      .collection("patients")
+      .doc("pat_mod2")
+      .set(validPatientPayload({ status: "PENDING", assignedUnitId: null, assignedDriverUid: null }));
+  });
+
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const driverADb = testEnv.authenticatedContext(DRIVER_A_UID).firestore();
+  const driverBDb = testEnv.authenticatedContext(DRIVER_B_UID).firestore();
+
+  // Module 2 dispatches with status "DISPATCHED" and activePatientId (no embedded assignedMission)
+  await assertSucceeds(
+    adminDb.collection("patients").doc("pat_mod2").update({
+      status: "DISPATCHED",
+      ambulanceId: "1990-A1",
+      assignedDriverUid: DRIVER_A_UID,
+      address: "Negombo Rd, Ja-Ela",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("ambulances").doc("1990-A1").update({
+      status: "DISPATCHED",
+      activePatientId: "pat_mod2",
+      lastUpdated: new Date(Date.now() - 500),
+    })
+  );
+
+  // Driver A can query assigned patients by assignedDriverUid & read pat_mod2
+  await assertSucceeds(
+    driverADb.collection("patients").where("assignedDriverUid", "==", DRIVER_A_UID).get()
+  );
+  await assertSucceeds(driverADb.collection("patients").doc("pat_mod2").get());
+
+  // Driver B cannot query Driver A's patients or unfiltered patients
+  await assertFails(
+    driverBDb.collection("patients").where("assignedDriverUid", "==", DRIVER_A_UID).get()
+  );
+  await assertFails(driverBDb.collection("patients").get());
+
+  // Module 2 creates a dispatch record in dispatches/{dispatchId}
+  await assertSucceeds(
+    adminDb.collection("dispatches").doc("disp_001").set({
+      patientId: "pat_mod2",
+      unitId: "1990-A1",
+      assignedDriverUid: DRIVER_A_UID,
+      patientName: "Amal Silva",
+      emergencyType: "Road Accident",
+      lat: 7.0744,
+      lng: 79.8919,
+      status: "DISPATCHED",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Driver A can query and update own dispatch; Driver B is blocked
+  await assertSucceeds(
+    driverADb.collection("dispatches").where("assignedDriverUid", "==", DRIVER_A_UID).get()
+  );
+  await assertSucceeds(
+    driverADb.collection("dispatches").doc("disp_001").update({
+      status: "EN_ROUTE",
+      acknowledged: true,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(driverBDb.collection("dispatches").doc("disp_001").get());
+  await assertFails(
+    driverBDb.collection("dispatches").doc("disp_001").update({
+      status: "COMPLETED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+test("Multi-driver signup: Driver B can discover own ambulances, create unique unit, and query assigned patients lacking userId", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db
+      .collection("ambulances")
+      .doc("1990-B4")
+      .set(validAmbulancePayload("1990-B4", DRIVER_A_UID));
+    await db.collection("patients").doc("pat_no_uid").set({
+      assignedUnitId: "1990-DRV2",
+      assignedDriverUid: DRIVER_B_UID,
+      patientName: "Nimal Perera",
+      emergencyType: "Cardiac Arrest",
+      lat: 7.0811,
+      lng: 79.9068,
+      status: "DISPATCHED",
+      updatedAt: new Date(Date.now() - 500),
+    });
+  });
+
+  const driverBDb = testEnv.authenticatedContext(DRIVER_B_UID).firestore();
+
+  // Driver B queries own ambulances by userId (empty before first registration)
+  await assertSucceeds(
+    driverBDb.collection("ambulances").where("userId", "==", DRIVER_B_UID).get()
+  );
+
+  // Driver B registers their own unique callsign without colliding with Driver A's 1990-B4
+  await assertSucceeds(
+    driverBDb
+      .collection("ambulances")
+      .doc("1990-DRV2")
+      .set(validAmbulancePayload("1990-DRV2", DRIVER_B_UID, { driverName: "M T M Fernando" }))
+  );
+
+  // Driver B can query assigned patients even when patient doc has no userId field
+  await assertSucceeds(
+    driverBDb.collection("patients").where("assignedDriverUid", "==", DRIVER_B_UID).get()
+  );
+});
+
+test("Module 1 patient real-time ambulance tracking: verified user reads patient & ambulance live GPS, unverified/unauthenticated and ownership tampering are denied", async () => {
+  const PATIENT_UID = "patient_mod1_uid";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db
+      .collection("ambulances")
+      .doc("1990-A1")
+      .set(
+        validAmbulancePayload("1990-A1", DRIVER_A_UID, {
+          status: "IN_TRIP",
+          activePatientId: "emg_mod1_001",
+          hasUnreadDispatch: false,
+          assignedMission: validMissionPayload("emg_mod1_001"),
+        })
+      );
+
+    await db.collection("patients").doc("emg_mod1_001").set({
+      driverId: PATIENT_UID,
+      assignedUnitId: "1990-A1",
+      assignedDriverUid: DRIVER_A_UID,
+      patientName: "Bus WP-ND-4821",
+      emergencyType: "Highway Collision",
+      lat: 7.0744,
+      lng: 79.8919,
+      status: "DISPATCHED",
+      updatedAt: new Date(Date.now() - 500),
+    });
+  });
+
+  const patientDb = testEnv
+    .authenticatedContext(PATIENT_UID, {
+      email: "patient1@example.com",
+      email_verified: true,
+    })
+    .firestore();
+  const unverifiedPatientDb = testEnv
+    .authenticatedContext(PATIENT_UID, {
+      email: "patient1@example.com",
+      email_verified: false,
+    })
+    .firestore();
+  const driverADb = testEnv.authenticatedContext(DRIVER_A_UID).firestore();
+
+  // Verified Module 1 user can read emergency doc and ambulance live GPS
+  await assertSucceeds(patientDb.collection("patients").doc("emg_mod1_001").get());
+  await assertSucceeds(patientDb.collection("ambulances").doc("1990-A1").get());
+
+  // Ambulance driver can relay live ambulanceLat/ambulanceLng directly onto the active patient doc
+  await assertSucceeds(
+    driverADb.collection("patients").doc("emg_mod1_001").update({
+      ambulanceLat: 7.0791,
+      ambulanceLng: 79.9012,
+      ambulanceUpdatedAt: new Date(Date.now() - 200),
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Security guards: unverified user denied; verified non-owner cannot hijack driverName/userId or delete ambulance
+  await assertFails(unverifiedPatientDb.collection("ambulances").doc("1990-A1").get());
+  await assertFails(
+    patientDb.collection("ambulances").doc("1990-A1").update({
+      userId: PATIENT_UID,
+      lastUpdated: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    patientDb.collection("ambulances").doc("1990-A1").update({
+      driverName: "Hijacked Name",
+      lastUpdated: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(patientDb.collection("ambulances").doc("1990-A1").delete());
+});
+
+test("Demo Module 2 open admin access: any verified Gmail user can list all online ambulances and dispatch, while unverified users and deletes remain blocked", async () => {
+  const ANY_ADMIN_UID = "any_demo_admin_uid";
+  const ANY_ADMIN_EMAIL = "randomadmin@gmail.com";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db
+      .collection("ambulances")
+      .doc("1990-A1")
+      .set(validAmbulancePayload("1990-A1", DRIVER_A_UID, { status: "FREE" }));
+    await db
+      .collection("ambulances")
+      .doc("1990-B4")
+      .set(validAmbulancePayload("1990-B4", DRIVER_B_UID, { status: "FREE" }));
+    await db
+      .collection("patients")
+      .doc("pat_demo_admin")
+      .set(validPatientPayload({ status: "PENDING", assignedUnitId: null, assignedDriverUid: null }));
+  });
+
+  const anyAdminDb = testEnv
+    .authenticatedContext(ANY_ADMIN_UID, {
+      email: ANY_ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const unverifiedDb = testEnv
+    .authenticatedContext(ANY_ADMIN_UID, {
+      email: ANY_ADMIN_EMAIL,
+      email_verified: false,
+    })
+    .firestore();
+
+  // Any verified Gmail user logged into Module 2 can list all online ambulances, list patients, and dispatch
+  await assertSucceeds(anyAdminDb.collection("ambulances").get());
+  await assertSucceeds(anyAdminDb.collection("patients").get());
+  await assertSucceeds(
+    anyAdminDb.collection("patients").doc("pat_demo_admin").update({
+      status: "DISPATCHED",
+      assignedUnitId: "1990-B4",
+      assignedDriverUid: DRIVER_B_UID,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertSucceeds(
+    anyAdminDb.collection("ambulances").doc("1990-B4").update({
+      status: "IN_TRIP",
+      activePatientId: "pat_demo_admin",
+      hasUnreadDispatch: true,
+      assignedMission: validMissionPayload("pat_demo_admin"),
+      lastUpdated: new Date(Date.now() - 200),
+    })
+  );
+
+  // Unverified tokens, unauthorized deletes, and self-promotion to /admins stay blocked
+  await assertFails(unverifiedDb.collection("ambulances").get());
+  await assertFails(anyAdminDb.collection("ambulances").doc("1990-B4").delete());
+  await assertFails(anyAdminDb.collection("patients").doc("pat_demo_admin").delete());
+  await assertFails(
+    anyAdminDb.collection("admins").doc(ANY_ADMIN_EMAIL).set({ role: "admin" })
+  );
+});
+
+
+
+
+

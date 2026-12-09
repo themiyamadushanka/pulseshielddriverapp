@@ -13,12 +13,26 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isAdminEmail() {
+    function isVerifiedEmail() {
       return isSignedIn() &&
-        'email' in request.auth.token &&
         'email_verified' in request.auth.token &&
-        request.auth.token.email.lower() == 'themiyamadushanka370@gmail.com' &&
         request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedEmail() &&
+        'email' in request.auth.token &&
+        request.auth.token.email.lower() == 'themiyamadushanka370@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || (
+        isVerifiedEmail() && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          ('email' in request.auth.token &&
+            exists(/databases/$(database)/documents/admins/$(request.auth.token.email.lower())))
+        )
+      );
     }
 
     function isValidDocId(id) {
@@ -26,6 +40,13 @@ service cloud.firestore {
         id.size() >= 1 &&
         id.size() <= 128 &&
         id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidAdminKey(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 160 &&
+        id.matches('^[a-zA-Z0-9_\\-\\.@+]+$');
     }
 
     function isValidUnitId(unitId) {
@@ -52,25 +73,24 @@ service cloud.firestore {
         lng <= 180;
     }
 
-    function isValidAssignedMission(mission) {
-      return mission is map &&
-        mission.keys().hasAll(['patientId', 'patientName', 'emergencyType', 'lat', 'lng']) &&
-        mission.keys().hasOnly([
-          'patientId', 'patientName', 'emergencyType', 'notes',
-          'severity', 'lat', 'lng', 'assignedAt'
-        ]) &&
-        mission.patientId is string &&
-        mission.patientId.size() >= 1 &&
-        mission.patientId.size() <= 128 &&
-        mission.patientName is string &&
-        mission.patientName.size() >= 1 &&
-        mission.patientName.size() <= 120 &&
-        mission.emergencyType is string &&
-        mission.emergencyType.size() >= 1 &&
-        mission.emergencyType.size() <= 120 &&
-        (!('notes' in mission) || mission.notes == null || (mission.notes is string && mission.notes.size() <= 1000)) &&
-        (!('severity' in mission) || mission.severity == null || (mission.severity is string && mission.severity.size() <= 32)) &&
-        isValidCoord(mission.lat, mission.lng);
+    function isValidAdminRecord(data) {
+      return (!('role' in data) || (data.role is string && data.role in ['admin', 'dispatcher', 'super_admin'])) &&
+        (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
+        (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 80)) &&
+        (!('addedBy' in data) || data.addedBy == null || (data.addedBy is string && data.addedBy.size() <= 128)) &&
+        (!('createdAt' in data) || data.createdAt == null || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    function isValidAssignedMission(m) {
+      return m is map &&
+        m.keys().size() <= 24 &&
+        (!('patientId' in m) || m.patientId == null || (m.patientId is string && m.patientId.size() <= 128)) &&
+        (!('patientName' in m) || m.patientName == null || (m.patientName is string && m.patientName.size() <= 120)) &&
+        (!('emergencyType' in m) || m.emergencyType == null || (m.emergencyType is string && m.emergencyType.size() <= 120)) &&
+        (!('notes' in m) || m.notes == null || (m.notes is string && m.notes.size() <= 1000)) &&
+        (!('severity' in m) || m.severity == null || (m.severity is string && m.severity.size() <= 32)) &&
+        (!('lat' in m) || m.lat == null || (m.lat is number && m.lat >= -90 && m.lat <= 90) || (m.lat is string && m.lat.size() <= 32)) &&
+        (!('lng' in m) || m.lng == null || (m.lng is number && m.lng >= -180 && m.lng <= 180) || (m.lng is string && m.lng.size() <= 32));
     }
 
     function isValidAmbulance(data, unitId) {
@@ -84,63 +104,139 @@ service cloud.firestore {
         data.driverName.size() >= 1 &&
         data.driverName.size() <= 80 &&
         data.status is string &&
-        data.status in ['FREE', 'IN_TRIP', 'OFFLINE'] &&
+        data.status in [
+          'FREE', 'IN_TRIP', 'ON_TRIP', 'DISPATCHED', 'ASSIGNED',
+          'BUSY', 'EN_ROUTE', 'ARRIVED', 'OFFLINE'
+        ] &&
         isValidCoord(data.lat, data.lng) &&
-        (!('activePatientId' in data) ||
-          data.activePatientId == null ||
-          (data.activePatientId is string &&
-            data.activePatientId.size() >= 1 &&
-            data.activePatientId.size() <= 128)) &&
-        data.hasUnreadDispatch is bool &&
-        (!('assignedMission' in data) ||
-          data.assignedMission == null ||
-          isValidAssignedMission(data.assignedMission)) &&
-        // Persistence safety: while an active mission is assigned, status must stay IN_TRIP
-        (!('assignedMission' in data) || data.assignedMission == null || data.status == 'IN_TRIP') &&
+        (!('activePatientId' in data) || data.activePatientId == null || (data.activePatientId is string && data.activePatientId.size() <= 128)) &&
+        (!('assignedPatientId' in data) || data.assignedPatientId == null || (data.assignedPatientId is string && data.assignedPatientId.size() <= 128)) &&
+        (!('dispatchId' in data) || data.dispatchId == null || (data.dispatchId is string && data.dispatchId.size() <= 128)) &&
+        (!('hasUnreadDispatch' in data) || data.hasUnreadDispatch is bool) &&
+        (!('assignedMission' in data) || data.assignedMission == null || isValidAssignedMission(data.assignedMission)) &&
+        (!('mission' in data) || data.mission == null || isValidAssignedMission(data.mission)) &&
+        // Persistence safety: while an active mission is assigned, status cannot be FREE or OFFLINE
+        (!('assignedMission' in data) || data.assignedMission == null || !(data.status in ['FREE', 'OFFLINE'])) &&
         data.lastUpdated is timestamp &&
         data.lastUpdated <= request.time;
     }
 
     function isValidPatient(data) {
       return data.status is string &&
-        data.status in ['PENDING', 'DISPATCHED', 'EN_ROUTE', 'ARRIVED', 'COMPLETED'] &&
+        data.status in [
+          'PENDING', 'WAITING', 'DISPATCHED', 'ASSIGNED',
+          'EN_ROUTE', 'ON_THE_WAY', 'ARRIVED', 'ON_SCENE',
+          'IN_PROGRESS', 'COMPLETED', 'RESOLVED', 'CANCELLED'
+        ] &&
         (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128)) &&
-        (!('assignedUnitId' in data) || data.assignedUnitId == null || isValidUnitId(data.assignedUnitId)) &&
+        (!('driverId' in data) || data.driverId == null || (data.driverId is string && data.driverId.size() <= 128)) &&
+        (!('assignedUnitId' in data) || data.assignedUnitId == null || (data.assignedUnitId is string && data.assignedUnitId.size() <= 32)) &&
+        (!('ambulanceId' in data) || data.ambulanceId == null || (data.ambulanceId is string && data.ambulanceId.size() <= 32)) &&
+        (!('assignedAmbulanceId' in data) || data.assignedAmbulanceId == null || (data.assignedAmbulanceId is string && data.assignedAmbulanceId.size() <= 32)) &&
+        (!('unitId' in data) || data.unitId == null || (data.unitId is string && data.unitId.size() <= 32)) &&
         (!('assignedDriverUid' in data) || data.assignedDriverUid == null || (data.assignedDriverUid is string && data.assignedDriverUid.size() <= 128)) &&
         (!('patientName' in data) || data.patientName == null || (data.patientName is string && data.patientName.size() <= 120)) &&
         (!('emergencyType' in data) || data.emergencyType == null || (data.emergencyType is string && data.emergencyType.size() <= 120)) &&
         (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 1000)) &&
+        (!('address' in data) || data.address == null || (data.address is string && data.address.size() <= 300)) &&
         (!('severity' in data) || data.severity == null || (data.severity is string && data.severity.size() <= 32)) &&
-        (!('lat' in data) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
-        (!('lng' in data) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+        (!('lat' in data) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90) || (data.lat is string && data.lat.size() <= 32)) &&
+        (!('lng' in data) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180) || (data.lng is string && data.lng.size() <= 32)) &&
+        (!('ambulanceLat' in data) || data.ambulanceLat == null || (data.ambulanceLat is number && data.ambulanceLat >= -90 && data.ambulanceLat <= 90)) &&
+        (!('ambulanceLng' in data) || data.ambulanceLng == null || (data.ambulanceLng is number && data.ambulanceLng >= -180 && data.ambulanceLng <= 180)) &&
+        (!('ambulanceUpdatedAt' in data) || data.ambulanceUpdatedAt == null || (data.ambulanceUpdatedAt is timestamp && data.ambulanceUpdatedAt <= request.time)) &&
         (!('completedAt' in data) || data.completedAt == null || (data.completedAt is timestamp && data.completedAt <= request.time)) &&
-        (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+        (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time) || data.updatedAt is number || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
-    function isAssignedDriverForPatient(patientId, patientData) {
-      return ('userId' in patientData && patientData.userId == request.auth.uid) ||
-        ('assignedDriverUid' in patientData && patientData.assignedDriverUid == request.auth.uid) ||
-        ('assignedUnitId' in patientData &&
-          patientData.assignedUnitId is string &&
-          isValidUnitId(patientData.assignedUnitId) &&
-          exists(/databases/$(database)/documents/ambulances/$(patientData.assignedUnitId)) &&
-          get(/databases/$(database)/documents/ambulances/$(patientData.assignedUnitId)).data.userId == request.auth.uid &&
-          get(/databases/$(database)/documents/ambulances/$(patientData.assignedUnitId)).data.activePatientId == patientId);
+    function isValidDispatch(data) {
+      return isValidPatient(data) &&
+        (!('patientId' in data) || data.patientId == null || (data.patientId is string && data.patientId.size() <= 128)) &&
+        (!('acknowledged' in data) || data.acknowledged is bool) &&
+        (!('hasUnreadDispatch' in data) || data.hasUnreadDispatch is bool);
+    }
+
+    function isDriverUnitLinked(recordId, unitId) {
+      let path = /databases/$(database)/documents/ambulances/$(unitId);
+      let existsAmb = unitId is string && isValidUnitId(unitId) && exists(path);
+      let amb = existsAmb ? get(path).data : {};
+      return existsAmb &&
+        amb.userId == request.auth.uid &&
+        (
+          amb.get('activePatientId', '') == recordId ||
+          amb.get('assignedPatientId', '') == recordId ||
+          amb.get('dispatchId', '') == recordId
+        );
+    }
+
+    function isAssignedDriverForRecord(recordId, recordData) {
+      let linkedUnit = recordData.get('assignedUnitId',
+        recordData.get('assignedAmbulanceId',
+          recordData.get('ambulanceId',
+            recordData.get('unitId', ''))));
+      return recordData.get('userId', '') == request.auth.uid ||
+        recordData.get('assignedDriverUid', '') == request.auth.uid ||
+        recordData.get('driverUid', '') == request.auth.uid ||
+        (linkedUnit != '' && isDriverUnitLinked(recordId, linkedUnit));
+    }
+
+    function canDriverUpdatePatient(patientId) {
+      let keys = incoming().diff(existing()).affectedKeys();
+      return existing().status != 'COMPLETED' &&
+        isAssignedDriverForRecord(patientId, existing()) &&
+        (
+          (incoming().status in ['EN_ROUTE', 'ARRIVED', 'COMPLETED'] &&
+            keys.hasOnly(['status', 'completedAt', 'updatedAt', 'ambulanceLat', 'ambulanceLng', 'ambulanceUpdatedAt'])) ||
+          (incoming().status == existing().status &&
+            keys.hasOnly(['ambulanceLat', 'ambulanceLng', 'ambulanceUpdatedAt', 'updatedAt']))
+        );
+    }
+
+    function canDriverUpdateDispatch(dispatchId) {
+      return existing().status != 'COMPLETED' &&
+        isAssignedDriverForRecord(dispatchId, existing()) &&
+        incoming().status in ['DISPATCHED', 'EN_ROUTE', 'ARRIVED', 'COMPLETED'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'acknowledged', 'hasUnreadDispatch', 'completedAt', 'updatedAt'
+        ]);
+    }
+
+    // --- Collection: admins/{adminKey} ---
+    match /admins/{adminKey} {
+      allow get: if isSignedIn() &&
+        isValidAdminKey(adminKey) &&
+        (
+          isSuperAdmin() ||
+          (isVerifiedEmail() && (
+            adminKey == request.auth.uid ||
+            ('email' in request.auth.token && adminKey == request.auth.token.email.lower())
+          ))
+        );
+
+      allow list: if isSuperAdmin();
+
+      allow create, update: if isSuperAdmin() &&
+        isValidAdminKey(adminKey) &&
+        isValidAdminRecord(incoming()) &&
+        incoming().keys().hasOnly(['role', 'email', 'displayName', 'addedBy', 'createdAt']);
+
+      allow delete: if isSuperAdmin() && isValidAdminKey(adminKey);
     }
 
     // --- Collection: ambulances/{unitId} ---
+    // Demo multi-app mode: any verified Google user (Module 1 patient / Module 2 admin)
+    // can view live ambulances and dispatch them, while unit ownership & deletions stay protected.
     match /ambulances/{unitId} {
-      // Allow get for admin, non-existent doc (first-time unit check), or unit owner
       allow get: if isSignedIn() &&
         isValidUnitId(unitId) &&
         (
-          isAdminEmail() ||
+          isVerifiedEmail() ||
           resource == null ||
           existing().userId == request.auth.uid
         );
 
       allow list: if isSignedIn() &&
-        (isAdminEmail() || existing().userId == request.auth.uid);
+        (isVerifiedEmail() || existing().userId == request.auth.uid);
 
       allow create: if isSignedIn() &&
         isValidUnitId(unitId) &&
@@ -159,26 +255,37 @@ service cloud.firestore {
         isValidUnitId(unitId) &&
         isValidAmbulance(incoming(), unitId) &&
         incoming().unitId == existing().unitId &&
+        incoming().userId == existing().userId &&
         (
-          // Action 1: Admin Dispatch Console allocates a patient or manages unit
-          (isAdminEmail() &&
-            incoming().userId == existing().userId &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'activePatientId', 'hasUnreadDispatch',
-              'assignedMission', 'driverName', 'lat', 'lng', 'lastUpdated'
-            ])) ||
-          // Action 2: Driver live GPS, status, acknowledge dispatch, or complete trip
+          // Action 1: Super-admin / listed admin full management
+          isAdmin() ||
+          // Action 2: Driver live GPS, status, profile, acknowledge, or complete trip
           (existing().userId == request.auth.uid &&
-            incoming().userId == existing().userId &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'driverName', 'status', 'lat', 'lng',
-              'activePatientId', 'hasUnreadDispatch', 'assignedMission', 'lastUpdated'
+              'activePatientId', 'assignedPatientId', 'currentPatientId',
+              'patientId', 'dispatchId', 'hasUnreadDispatch',
+              'assignedMission', 'mission', 'currentMission', 'dispatch',
+              'lastUpdated', 'updatedAt'
+            ])) ||
+          // Action 3: Demo Module 2 Dispatch (any verified Gmail admin can dispatch/reset mission fields,
+          // without overwriting the ambulance driver's identity or GPS coordinates)
+          (isVerifiedEmail() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'activePatientId', 'assignedPatientId', 'currentPatientId',
+              'patientId', 'dispatchId', 'hasUnreadDispatch', 'unreadDispatch', 'hasNewDispatch',
+              'assignedMission', 'mission', 'currentMission', 'activeMission',
+              'dispatch', 'currentDispatch', 'assignedPatient',
+              'patientName', 'emergencyType', 'patientLat', 'patientLng',
+              'destinationLat', 'destinationLng', 'notes', 'address',
+              'severity', 'priority', 'dispatchedAt', 'assignedAt',
+              'lastUpdated', 'updatedAt'
             ]))
         );
 
       allow delete: if isSignedIn() &&
         isValidUnitId(unitId) &&
-        (isAdminEmail() || existing().userId == request.auth.uid);
+        (isAdmin() || existing().userId == request.auth.uid);
     }
 
     // --- Collection: patients/{patientId} ---
@@ -186,49 +293,81 @@ service cloud.firestore {
       allow get: if isSignedIn() &&
         isValidDocId(patientId) &&
         (
-          isAdminEmail() ||
+          isVerifiedEmail() ||
           resource == null ||
-          isAssignedDriverForPatient(patientId, existing())
+          isAssignedDriverForRecord(patientId, existing())
         );
 
       allow list: if isSignedIn() &&
-        (isAdminEmail() || existing().userId == request.auth.uid);
+        (
+          isVerifiedEmail() ||
+          ('assignedDriverUid' in existing() && existing().assignedDriverUid == request.auth.uid) ||
+          ('driverId' in existing() && existing().driverId == request.auth.uid) ||
+          ('userId' in existing() && existing().userId == request.auth.uid)
+        );
 
       allow create: if isSignedIn() &&
         isValidDocId(patientId) &&
         isValidPatient(incoming()) &&
-        (isAdminEmail() || ('userId' in incoming() && incoming().userId == request.auth.uid)) &&
         incoming().keys().hasAll(['status']) &&
-        incoming().keys().hasOnly([
-          'userId', 'assignedUnitId', 'assignedDriverUid', 'patientName',
-          'emergencyType', 'notes', 'severity', 'lat', 'lng',
-          'status', 'completedAt', 'updatedAt'
-        ]);
+        isVerifiedEmail();
 
       allow update: if isSignedIn() &&
         isValidDocId(patientId) &&
         isValidPatient(incoming()) &&
-        // Terminal state lock: COMPLETED patients cannot be mutated by non-admins
-        (existing().status != 'COMPLETED' || isAdminEmail()) &&
         (
-          // Action 1: Admin Dispatch Console updates patient details or dispatches unit
-          (isAdminEmail() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'assignedUnitId', 'assignedDriverUid', 'patientName',
-              'emergencyType', 'notes', 'severity', 'lat', 'lng',
-              'status', 'completedAt', 'updatedAt'
-            ])) ||
-          // Action 2: Assigned Ambulance Driver advances mission status
-          (isAssignedDriverForPatient(patientId, existing()) &&
-            incoming().status in ['EN_ROUTE', 'ARRIVED', 'COMPLETED'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'completedAt', 'updatedAt'
-            ]))
+          // Action 1: Super-admin / listed admin full management
+          isAdmin() ||
+          // Action 2: Demo Module 2 Admin / verified user updates active (non-COMPLETED) patient
+          (isVerifiedEmail() && existing().status != 'COMPLETED') ||
+          // Action 3: Assigned Ambulance Driver advances mission status or relays live GPS
+          canDriverUpdatePatient(patientId)
         );
 
       allow delete: if isSignedIn() &&
         isValidDocId(patientId) &&
-        isAdminEmail();
+        isAdmin();
+    }
+
+    // --- Collection: dispatches/{dispatchId} ---
+    match /dispatches/{dispatchId} {
+      allow get: if isSignedIn() &&
+        isValidDocId(dispatchId) &&
+        (
+          isVerifiedEmail() ||
+          resource == null ||
+          isAssignedDriverForRecord(dispatchId, existing())
+        );
+
+      allow list: if isSignedIn() &&
+        (
+          isVerifiedEmail() ||
+          ('assignedDriverUid' in existing() && existing().assignedDriverUid == request.auth.uid) ||
+          ('driverId' in existing() && existing().driverId == request.auth.uid) ||
+          ('userId' in existing() && existing().userId == request.auth.uid)
+        );
+
+      allow create: if isSignedIn() &&
+        isValidDocId(dispatchId) &&
+        isValidDispatch(incoming()) &&
+        incoming().keys().hasAll(['status']) &&
+        isVerifiedEmail();
+
+      allow update: if isSignedIn() &&
+        isValidDocId(dispatchId) &&
+        isValidDispatch(incoming()) &&
+        (
+          // Action 1: Super-admin / listed admin full management
+          isAdmin() ||
+          // Action 2: Demo Module 2 Admin / verified user updates active dispatch
+          (isVerifiedEmail() && existing().status != 'COMPLETED') ||
+          // Action 3: Assigned Driver acknowledges or advances dispatch status
+          canDriverUpdateDispatch(dispatchId)
+        );
+
+      allow delete: if isSignedIn() &&
+        isValidDocId(dispatchId) &&
+        isAdmin();
     }
   }
 }

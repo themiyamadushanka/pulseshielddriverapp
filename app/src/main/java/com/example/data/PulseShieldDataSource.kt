@@ -3,6 +3,7 @@ package com.example.data
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
@@ -11,6 +12,9 @@ interface PulseShieldDataSource {
 
     fun observeMyUnit(unitId: String): Flow<AmbulanceUnit?>
     fun observePatient(patientId: String): Flow<PatientRecord?>
+    fun observeAssignedMissionFallback(unitId: String): Flow<PatientRecord?>
+
+    suspend fun findMyExistingUnit(): Result<AmbulanceUnit?>
 
     suspend fun registerOrSyncMyUnit(
         unitId: String,
@@ -30,7 +34,8 @@ interface PulseShieldDataSource {
         unitId: String,
         driverName: String,
         status: AmbulanceStatus,
-        gps: GpsCoordinate
+        gps: GpsCoordinate,
+        activePatientId: String? = null
     ): Result<Unit>
 
     suspend fun updateDriverIdentity(
@@ -38,19 +43,25 @@ interface PulseShieldDataSource {
         newUnitId: String,
         driverName: String,
         status: AmbulanceStatus,
-        gps: GpsCoordinate
+        gps: GpsCoordinate?
     ): Result<Unit>
 
-    suspend fun acknowledgeDispatch(unitId: String): Result<Unit>
+    suspend fun acknowledgeDispatch(
+        unitId: String,
+        mission: AssignedMission? = null,
+        dispatchDocId: String? = null
+    ): Result<Unit>
 
     suspend fun updatePatientStatus(
         patientId: String,
-        status: PatientStatus
+        status: PatientStatus,
+        dispatchDocId: String? = null
     ): Result<Unit>
 
     suspend fun completeTrip(
         unitId: String,
-        patientId: String
+        patientId: String,
+        dispatchDocId: String? = null
     ): Result<Unit>
 
     /** Local Demo Mode helper so guest drivers can preview an incoming dispatch without Admin site. */
@@ -76,6 +87,12 @@ class LocalGuestDataSource(
     override fun observePatient(patientId: String): Flow<PatientRecord?> =
         patients.map { it[patientId] }
 
+    override fun observeAssignedMissionFallback(unitId: String): Flow<PatientRecord?> =
+        flowOf(null)
+
+    override suspend fun findMyExistingUnit(): Result<AmbulanceUnit?> =
+        Result.success(units.value.values.firstOrNull())
+
     override suspend fun registerOrSyncMyUnit(
         unitId: String,
         driverName: String,
@@ -92,7 +109,7 @@ class LocalGuestDataSource(
                     driverName = cleanDriver,
                     lat = gps.lat,
                     lng = gps.lng,
-                    status = if (existing.assignedMission != null) AmbulanceStatus.IN_TRIP.name else existing.status,
+                    status = if (existing.hasActiveMission) AmbulanceStatus.IN_TRIP.name else existing.status,
                     lastUpdated = now
                 )
             } else {
@@ -124,7 +141,7 @@ class LocalGuestDataSource(
         val cleanUnit = DriverPreferences.sanitizeUnitId(unitId)
         val now = Timestamp.now()
         val existing = units.value[cleanUnit]
-        if (existing?.assignedMission != null && status != AmbulanceStatus.IN_TRIP) {
+        if (existing?.hasActiveMission == true && status != AmbulanceStatus.IN_TRIP) {
             return Result.failure(IllegalStateException("Complete the active mission before changing status."))
         }
         units.update { current ->
@@ -154,7 +171,8 @@ class LocalGuestDataSource(
         unitId: String,
         driverName: String,
         status: AmbulanceStatus,
-        gps: GpsCoordinate
+        gps: GpsCoordinate,
+        activePatientId: String?
     ): Result<Unit> {
         val cleanUnit = DriverPreferences.sanitizeUnitId(unitId)
         val now = Timestamp.now()
@@ -184,24 +202,25 @@ class LocalGuestDataSource(
         newUnitId: String,
         driverName: String,
         status: AmbulanceStatus,
-        gps: GpsCoordinate
+        gps: GpsCoordinate?
     ): Result<Unit> {
         val cleanPrev = DriverPreferences.sanitizeUnitId(previousUnitId)
         val cleanNext = DriverPreferences.sanitizeUnitId(newUnitId)
         val cleanDriver = driverName.trim().take(80).ifBlank { "Guest Driver" }
         val now = Timestamp.now()
+        val effectiveGps = gps ?: GpsCoordinate(DEFAULT_LAT, DEFAULT_LNG)
 
         units.update { current ->
             val prev = current[cleanPrev]
             val mutable = current.toMutableMap()
-            if (cleanPrev != cleanNext && prev != null && prev.assignedMission == null) {
+            if (cleanPrev != cleanNext && prev != null && !prev.hasActiveMission) {
                 mutable[cleanPrev] = prev.copy(status = AmbulanceStatus.OFFLINE.name, lastUpdated = now)
             }
             val existingNext = mutable[cleanNext]
             mutable[cleanNext] = existingNext?.copy(
                 driverName = cleanDriver,
-                lat = gps.lat,
-                lng = gps.lng,
+                lat = gps?.lat ?: existingNext.lat,
+                lng = gps?.lng ?: existingNext.lng,
                 lastUpdated = now
             ) ?: AmbulanceUnit(
                 id = cleanNext,
@@ -209,8 +228,8 @@ class LocalGuestDataSource(
                 userId = guestUserId,
                 driverName = cleanDriver,
                 status = status.name,
-                lat = gps.lat,
-                lng = gps.lng,
+                lat = effectiveGps.lat,
+                lng = effectiveGps.lng,
                 lastUpdated = now
             )
             mutable
@@ -218,7 +237,11 @@ class LocalGuestDataSource(
         return Result.success(Unit)
     }
 
-    override suspend fun acknowledgeDispatch(unitId: String): Result<Unit> {
+    override suspend fun acknowledgeDispatch(
+        unitId: String,
+        mission: AssignedMission?,
+        dispatchDocId: String?
+    ): Result<Unit> {
         val cleanUnit = DriverPreferences.sanitizeUnitId(unitId)
         val now = Timestamp.now()
         units.update { current ->
@@ -234,7 +257,8 @@ class LocalGuestDataSource(
 
     override suspend fun updatePatientStatus(
         patientId: String,
-        status: PatientStatus
+        status: PatientStatus,
+        dispatchDocId: String?
     ): Result<Unit> {
         val now = Timestamp.now()
         patients.update { current ->
@@ -247,7 +271,11 @@ class LocalGuestDataSource(
         return Result.success(Unit)
     }
 
-    override suspend fun completeTrip(unitId: String, patientId: String): Result<Unit> {
+    override suspend fun completeTrip(
+        unitId: String,
+        patientId: String,
+        dispatchDocId: String?
+    ): Result<Unit> {
         val cleanUnit = DriverPreferences.sanitizeUnitId(unitId)
         val now = Timestamp.now()
         patients.update { current ->
@@ -263,6 +291,7 @@ class LocalGuestDataSource(
             current + (cleanUnit to target.copy(
                 status = AmbulanceStatus.FREE.name,
                 activePatientId = null,
+                dispatchId = null,
                 assignedMission = null,
                 hasUnreadDispatch = false,
                 lastUpdated = now

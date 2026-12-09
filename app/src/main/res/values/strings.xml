@@ -1,15 +1,15 @@
 <resources>
     <string name="app_name">PulseShield 1990</string>
     <string name="badge_suwa_seriya_live">1990 Suwaseriya Driver</string>
-    <string name="login_subtitle">Standalone Ambulance Driver Dispatch</string>
+    <string name="login_subtitle">Sign in or sign up as an ambulance driver</string>
     <string name="label_unit_callsign">Ambulance Unit ID</string>
     <string name="label_driver_name">Driver Name</string>
-    <string name="cta_continue_with_google">Continue with Google</string>
+    <string name="cta_continue_with_google">Sign in / Sign up with Google</string>
     <string name="cta_continue_as_guest">Continue as Guest Driver</string>
-    <string name="guest_mode_note">Guest uses local demo mode • Google Sign-In syncs live with 1990 Admin</string>
+    <string name="guest_mode_note">You can set or change your driver name and unit ID anytime after signing in.</string>
     <string name="badge_guest_demo">Demo</string>
     <string name="desc_sign_out">Sign out</string>
-    <string name="desc_edit_unit">Edit unit ID and driver name</string>
+    <string name="desc_edit_unit">Edit driver name and ambulance unit</string>
     <string name="desc_real_gps">Enable live GPS</string>
     <string name="desc_simulate_gps">Simulate GPS</string>
     <string name="status_gps_live">GPS Live</string>
@@ -30,9 +30,13 @@
     <string name="pill_paused">OFFLINE</string>
     <string name="hint_mission_locked">Active mission locked — complete trip to go Free</string>
     <string name="hint_sim_gps_tap">Sim GPS Active — Tap map to move unit</string>
-    <string name="dialog_edit_identity_title">Driver &amp; Unit Identity</string>
+    <string name="dialog_edit_identity_title">Driver Profile &amp; Unit</string>
+    <string name="dialog_setup_profile_title">Welcome, 1990 Driver</string>
+    <string name="dialog_setup_profile_hint">Confirm or customize your driver name and ambulance unit ID. You can change these anytime.</string>
     <string name="cta_save">Save</string>
+    <string name="cta_skip">Later</string>
     <string name="cta_cancel">Cancel</string>
+    <string name="cta_edit_profile">Edit</string>
     <string name="cta_simulate_gps">Sim GPS</string>
     <string name="cta_test_dispatch">Test Dispatch</string>
     <string name="badge_new_dispatch">INCOMING 1990 DISPATCH</string>
@@ -49,4 +53,19 @@
     <string name="cta_confirm_end_mission">End Mission</string>
     <string name="label_patient_pin">PATIENT</string>
     <string name="label_coordinates">Coordinates</string>
+    <string name="notif_channel_duty_name">1990 On-Duty Background Service</string>
+    <string name="notif_channel_duty_desc">Keeps live GPS and Module 2 dispatch listening active while your ambulance is online.</string>
+    <string name="notif_channel_dispatch_name">Urgent 1990 Dispatch Alerts</string>
+    <string name="notif_channel_dispatch_desc">High-priority alarm notifications when Module 2 assigns a patient to your ambulance.</string>
+    <string name="notif_duty_title_free">1990 On Duty • %1$s</string>
+    <string name="notif_duty_body_free">Background active — listening for Module 2 dispatches</string>
+    <string name="notif_duty_title_trip">1990 Active Mission • %1$s</string>
+    <string name="notif_duty_body_trip">Live GPS syncing in background • Tap to return to map</string>
+    <string name="notif_dispatch_title">INCOMING 1990 DISPATCH • %1$s</string>
+    <string name="notif_dispatch_body">%1$s — %2$s</string>
+    <string name="notif_action_accept_hire">Accept &amp; Start</string>
+    <string name="notif_action_open_dispatch">Open Dispatch</string>
+    <string name="notif_action_go_offline">Go Offline</string>
+    <string name="status_bg_active">Background Active</string>
+    <string name="status_bg_enable_alerts">Enable Alerts</string>
 </resources>

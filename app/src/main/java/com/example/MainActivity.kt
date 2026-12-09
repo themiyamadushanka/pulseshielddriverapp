@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -16,6 +17,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.auth.authStateFlow
 import com.example.data.DriverPreferences
 import com.example.firebase.configureAppCheck
+import com.example.service.AppForegroundTracker
+import com.example.service.DispatchNotificationHelper
+import com.example.service.DriverDutyService
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PulseShieldHomeScreen
 import com.example.ui.theme.PulseShieldTheme
@@ -28,6 +32,7 @@ class MainActivity : ComponentActivity() {
 
         // Configure Firebase App Check with launch intent before any UI or ViewModels
         configureAppCheck(this, intent)
+        handleDispatchNotificationIntent(intent)
 
         enableEdgeToEdge()
 
@@ -35,6 +40,34 @@ class MainActivity : ComponentActivity() {
             PulseShieldTheme {
                 PulseShieldRootApp()
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        AppForegroundTracker.onAppForegrounded()
+        DispatchNotificationHelper.cancelUrgentDispatchNotification(applicationContext)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        AppForegroundTracker.onAppBackgrounded()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDispatchNotificationIntent(intent)
+    }
+
+    private fun handleDispatchNotificationIntent(intent: Intent?) {
+        val autoAcceptPatientId = intent?.getStringExtra(
+            DispatchNotificationHelper.EXTRA_AUTO_ACCEPT_PATIENT_ID
+        )
+        if (!autoAcceptPatientId.isNullOrBlank()) {
+            AppForegroundTracker.requestAutoAccept(autoAcceptPatientId)
+            DispatchNotificationHelper.cancelUrgentDispatchNotification(applicationContext)
+            intent.removeExtra(DispatchNotificationHelper.EXTRA_AUTO_ACCEPT_PATIENT_ID)
         }
     }
 }
@@ -45,8 +78,6 @@ private fun PulseShieldRootApp() {
     val auth = Firebase.auth
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
 
-    var unitId by remember { mutableStateOf(DriverPreferences.loadUnitId(context)) }
-    var driverName by remember { mutableStateOf(DriverPreferences.loadDriverName(context)) }
     var isGuestSession by remember { mutableStateOf(DriverPreferences.loadGuestSession(context)) }
 
     val user = currentUser
@@ -54,40 +85,49 @@ private fun PulseShieldRootApp() {
         if (user != null) {
             isGuestSession = false
             DriverPreferences.saveGuestSession(context, false)
+        } else {
+            DriverDutyService.stop(context)
         }
     }
 
     when {
         user != null -> {
-            val resolvedDriverName = driverName.ifBlank {
-                user.displayName?.takeIf { it.isNotBlank() } ?: "1990 Driver"
+            val uid = user.uid
+            val fallbackName = user.displayName?.takeIf { it.isNotBlank() }
+                ?: user.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+                ?: "1990 Driver"
+            val initialUnitId = remember(uid) { DriverPreferences.loadUnitId(context, uid) }
+            val initialDriverName = remember(uid) {
+                DriverPreferences.loadDriverName(context, uid, fallbackName)
             }
-            key(user.uid) {
+            val shouldPromptProfile = remember(uid) {
+                !DriverPreferences.hasCompletedProfileSetup(context, uid)
+            }
+
+            key(uid) {
                 PulseShieldHomeScreen(
-                    currentUserId = user.uid,
-                    initialUnitId = unitId,
-                    initialDriverName = resolvedDriverName,
+                    currentUserId = uid,
+                    initialUnitId = initialUnitId,
+                    initialDriverName = initialDriverName,
                     isGuestMode = false,
-                    onIdentityPersisted = { nextUnit, nextDriver ->
-                        unitId = nextUnit
-                        driverName = nextDriver
-                    },
+                    promptProfileSetupInitially = shouldPromptProfile,
                     onSignedOut = {}
                 )
             }
         }
         isGuestSession -> {
-            val resolvedGuestName = driverName.ifBlank { "Guest Driver" }
+            val guestUid = "guest_driver_local"
+            val initialGuestUnit = remember(guestUid) { DriverPreferences.loadUnitId(context, guestUid) }
+            val initialGuestName = remember(guestUid) {
+                DriverPreferences.loadDriverName(context, guestUid, "Guest Driver")
+            }
             key("guest_driver_session") {
                 PulseShieldHomeScreen(
-                    currentUserId = "guest_driver_local",
-                    initialUnitId = unitId,
-                    initialDriverName = resolvedGuestName,
+                    currentUserId = guestUid,
+                    initialUnitId = initialGuestUnit,
+                    initialDriverName = initialGuestName,
                     isGuestMode = true,
-                    onIdentityPersisted = { nextUnit, nextDriver ->
-                        unitId = nextUnit
-                        driverName = nextDriver
-                    },
+                    promptProfileSetupInitially = false,
                     onSignedOut = {
                         isGuestSession = false
                         DriverPreferences.saveGuestSession(context, false)
@@ -97,23 +137,11 @@ private fun PulseShieldRootApp() {
         }
         else -> {
             LoginScreen(
-                unitNumber = unitId,
-                driverName = driverName,
-                onUnitNumberChange = { next ->
-                    unitId = next
-                    DriverPreferences.saveUnitId(context, next)
-                },
-                onDriverNameChange = { next ->
-                    driverName = next
-                    DriverPreferences.saveDriverName(context, next)
-                },
                 onAuthSuccess = {
                     isGuestSession = false
                     DriverPreferences.saveGuestSession(context, false)
                 },
                 onContinueAsGuest = {
-                    unitId = DriverPreferences.saveUnitId(context, unitId)
-                    driverName = DriverPreferences.saveDriverName(context, driverName)
                     isGuestSession = true
                     DriverPreferences.saveGuestSession(context, true)
                 }

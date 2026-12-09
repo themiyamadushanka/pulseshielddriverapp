@@ -2,7 +2,7 @@
   "entities": {
     "AmbulanceUnit": {
       "title": "AmbulanceUnit",
-      "description": "Live 1990 Suwaseriya ambulance telemetry document keyed by unitId (e.g. 1990-A1), shared with the Admin Dispatch website.",
+      "description": "Live 1990 Suwaseriya ambulance telemetry document keyed by unitId (e.g. 1990-A1), shared with the Module 2 Admin Dispatch Console.",
       "type": "object",
       "properties": {
         "unitId": {
@@ -19,8 +19,8 @@
         },
         "status": {
           "type": "string",
-          "enum": ["FREE", "IN_TRIP", "OFFLINE"],
-          "description": "Live ambulance availability status."
+          "enum": ["FREE", "IN_TRIP", "ON_TRIP", "DISPATCHED", "ASSIGNED", "BUSY", "EN_ROUTE", "ARRIVED", "OFFLINE"],
+          "description": "Live ambulance availability or dispatch status."
         },
         "lat": {
           "type": "number",
@@ -34,13 +34,29 @@
           "type": "string",
           "description": "Nullable ID of the currently allocated patient in patients/{patientId}."
         },
+        "assignedPatientId": {
+          "type": "string",
+          "description": "Optional alternate patient ID pointer written by Module 2."
+        },
+        "currentPatientId": {
+          "type": "string",
+          "description": "Optional alternate patient ID pointer written by Module 2."
+        },
+        "patientId": {
+          "type": "string",
+          "description": "Optional top-level patient ID written by Module 2."
+        },
+        "dispatchId": {
+          "type": "string",
+          "description": "Optional dispatch document ID in dispatches/{dispatchId}."
+        },
         "hasUnreadDispatch": {
           "type": "boolean",
           "description": "True when Admin has dispatched a new mission that the driver has not yet acknowledged."
         },
         "assignedMission": {
           "type": "object",
-          "description": "Nullable embedded mission snapshot assigned by Admin Dispatch containing patientId, patientName, emergencyType, notes, severity, lat, lng, assignedAt."
+          "description": "Nullable embedded mission snapshot assigned by Module 2 containing patientId, patientName, emergencyType, notes, severity, lat, lng, assignedAt."
         },
         "lastUpdated": {
           "type": "string",
@@ -61,16 +77,32 @@
     },
     "Patient": {
       "title": "Patient",
-      "description": "Emergency patient dispatch record shared with the 1990 Admin Dispatch website.",
+      "description": "Emergency patient dispatch record shared with the Module 2 Admin Dispatch Console.",
       "type": "object",
       "properties": {
         "userId": {
           "type": "string",
           "description": "Optional creator UID."
         },
+        "driverId": {
+          "type": "string",
+          "description": "Optional Module 1 patient/reporter UID."
+        },
         "assignedUnitId": {
           "type": "string",
           "description": "Unit ID of the dispatched ambulance (e.g. 1990-A1)."
+        },
+        "assignedAmbulanceId": {
+          "type": "string",
+          "description": "Optional alternate unit ID field written by Module 2."
+        },
+        "ambulanceId": {
+          "type": "string",
+          "description": "Optional alternate unit ID field written by Module 2."
+        },
+        "unitId": {
+          "type": "string",
+          "description": "Optional alternate unit ID field written by Module 2."
         },
         "assignedDriverUid": {
           "type": "string",
@@ -102,8 +134,21 @@
         },
         "status": {
           "type": "string",
-          "enum": ["PENDING", "DISPATCHED", "EN_ROUTE", "ARRIVED", "COMPLETED"],
-          "description": "Live mission lifecycle status synced between Driver App and Admin Console."
+          "enum": ["PENDING", "WAITING", "DISPATCHED", "ASSIGNED", "EN_ROUTE", "ON_THE_WAY", "ARRIVED", "ON_SCENE", "IN_PROGRESS", "COMPLETED", "RESOLVED", "CANCELLED"],
+          "description": "Live mission lifecycle status synced between Driver App and Module 2."
+        },
+        "ambulanceLat": {
+          "type": "number",
+          "description": "Real-time latitude relayed from the assigned ambulance."
+        },
+        "ambulanceLng": {
+          "type": "number",
+          "description": "Real-time longitude relayed from the assigned ambulance."
+        },
+        "ambulanceUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest relayed ambulance GPS coordinate."
         },
         "completedAt": {
           "type": "string",
@@ -119,9 +164,117 @@
       "required": [
         "status"
       ]
+    },
+    "Dispatch": {
+      "title": "Dispatch",
+      "description": "Optional dispatch assignment record written by Module 2 linking an ambulance unit to a patient.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Optional creator UID."
+        },
+        "unitId": {
+          "type": "string",
+          "description": "Assigned ambulance unit ID."
+        },
+        "assignedUnitId": {
+          "type": "string",
+          "description": "Optional alternate ambulance unit ID."
+        },
+        "ambulanceId": {
+          "type": "string",
+          "description": "Optional alternate ambulance unit ID."
+        },
+        "assignedDriverUid": {
+          "type": "string",
+          "description": "Optional Firebase UID of the assigned driver."
+        },
+        "patientId": {
+          "type": "string",
+          "description": "Linked patient document ID."
+        },
+        "patientName": {
+          "type": "string",
+          "description": "Patient name or vehicle identifier."
+        },
+        "emergencyType": {
+          "type": "string",
+          "description": "Emergency category."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Scene or dispatch notes."
+        },
+        "severity": {
+          "type": "string",
+          "description": "Emergency severity."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Destination latitude."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Destination longitude."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "DISPATCHED", "ASSIGNED", "EN_ROUTE", "ARRIVED", "COMPLETED", "CANCELLED"],
+          "description": "Dispatch lifecycle status."
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written when the driver completes the mission."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on status change."
+        }
+      },
+      "required": [
+        "status"
+      ]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Role-based access allowlist record granting Module 2 admin dispatch access by Firebase UID or lowercase email.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin", "dispatcher", "super_admin"],
+          "description": "Assigned admin role."
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional lowercase Gmail address of the admin."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional display name of the admin dispatcher."
+        },
+        "addedBy": {
+          "type": "string",
+          "description": "Super-admin UID who granted this role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() when granted."
+        }
+      }
     }
   },
   "firestore": {
+    "/admins/{adminKey}": {
+      "schema": {
+        "$ref": "#/entities/AdminRole"
+      },
+      "description": "Allowlist of authorized Module 2 admin dispatchers keyed by Firebase UID or lowercase email address."
+    },
     "/ambulances/{unitId}": {
       "schema": {
         "$ref": "#/entities/AmbulanceUnit"
@@ -133,6 +286,12 @@
         "$ref": "#/entities/Patient"
       },
       "description": "Patient dispatch status records updated during mission progress."
+    },
+    "/dispatches/{dispatchId}": {
+      "schema": {
+        "$ref": "#/entities/Dispatch"
+      },
+      "description": "Optional dispatch records created by Module 2 targeting an ambulance unit."
     }
   }
 }

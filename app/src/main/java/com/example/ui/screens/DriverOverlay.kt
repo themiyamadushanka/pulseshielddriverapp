@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -36,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AmbulanceStatus
 import com.example.data.AmbulanceUnit
+import com.example.data.AssignedMission
 import com.example.data.DriverPreferences
 import com.example.data.GpsCoordinate
 import com.example.data.PatientStatus
@@ -75,18 +78,26 @@ import com.example.ui.theme.OfflineSlateSoft
 @Composable
 fun DriverOverlay(
     myUnit: AmbulanceUnit?,
+    activeMission: AssignedMission?,
+    hasUnreadDispatch: Boolean,
     unitId: String,
+    defaultPersonalUnitId: String,
     driverName: String,
     displayGps: GpsCoordinate?,
     hasLocationPerm: Boolean,
+    hasNotificationPerm: Boolean,
+    isBackgroundDutyActive: Boolean,
     isLiveGpsActive: Boolean,
     isSimulatedGpsMode: Boolean,
     isGuestMode: Boolean,
     patientStatus: PatientStatus,
     isBusy: Boolean,
+    showInitialProfileSetup: Boolean,
+    onDismissInitialProfileSetup: () -> Unit,
     onStatusChange: (AmbulanceStatus) -> Unit,
     onToggleSimulateGps: () -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     onUpdateIdentity: (String, String) -> Unit,
     onAcknowledgeDispatch: () -> Unit,
     onEnRoute: (String) -> Unit,
@@ -96,14 +107,26 @@ fun DriverOverlay(
     onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeMission = myUnit?.assignedMission
     val hasActiveMission = activeMission != null
-    val hasUnreadDispatch = myUnit?.hasUnreadDispatch == true && activeMission != null
-    val currentStatus = myUnit?.parsedStatus ?: AmbulanceStatus.FREE
+    val currentStatus = if (hasActiveMission) {
+        AmbulanceStatus.IN_TRIP
+    } else {
+        myUnit?.parsedStatus ?: AmbulanceStatus.FREE
+    }
 
     var showEditIdentityDialog by remember { mutableStateOf(false) }
+    var isFirstSetupDialog by remember { mutableStateOf(false) }
     var draftUnit by remember(unitId) { mutableStateOf(unitId) }
     var draftDriver by remember(driverName) { mutableStateOf(driverName) }
+
+    LaunchedEffect(showInitialProfileSetup) {
+        if (showInitialProfileSetup && !showEditIdentityDialog) {
+            draftUnit = unitId
+            draftDriver = driverName
+            isFirstSetupDialog = true
+            showEditIdentityDialog = true
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         // Floating Top Driver Status Glass Card
@@ -123,12 +146,12 @@ fun DriverOverlay(
                     .testTag("driver_telemetry_bar")
             ) {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
-                    // Row 1: Unit ID + GPS Live Pill + Sim GPS / Live GPS / Sign Out
+                    // Row 1: Editable Unit ID Badge + Action Icons (Live GPS | Sim GPS | Sign Out)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -139,7 +162,6 @@ fun DriverOverlay(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            // Editable Unit ID & Driver Badge
                             Surface(
                                 shape = RoundedCornerShape(50),
                                 color = AppleBlueSoft,
@@ -147,6 +169,7 @@ fun DriverOverlay(
                                     .clickable {
                                         draftUnit = unitId
                                         draftDriver = driverName
+                                        isFirstSetupDialog = false
                                         showEditIdentityDialog = true
                                     }
                                     .testTag("edit_unit_badge")
@@ -168,61 +191,15 @@ fun DriverOverlay(
                                             fontWeight = FontWeight.Bold
                                         ),
                                         color = AppleBlue,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Icon(
                                         imageVector = Icons.Rounded.Edit,
                                         contentDescription = stringResource(R.string.desc_edit_unit),
                                         tint = AppleBlue.copy(alpha = 0.72f),
                                         modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-
-                            // GPS Live / Acquiring / Allow GPS / Sim GPS / GPS Off Indicator Pill
-                            val gpsBroadcasting = currentStatus != AmbulanceStatus.OFFLINE
-                            val pillBg = when {
-                                !gpsBroadcasting -> OfflineSlateSoft
-                                isSimulatedGpsMode -> AmberSoft
-                                !hasLocationPerm -> CriticalRed.copy(alpha = 0.14f)
-                                isLiveGpsActive -> EmeraldSoft
-                                else -> AppleBlueSoft
-                            }
-                            val pillFg = when {
-                                !gpsBroadcasting -> OfflineSlate
-                                isSimulatedGpsMode -> AmberDeep
-                                !hasLocationPerm -> CriticalRed
-                                isLiveGpsActive -> EmeraldDeep
-                                else -> AppleBlue
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = pillBg,
-                                modifier = Modifier
-                                    .clickable { onRequestLocationPermission() }
-                                    .testTag("gps_status_pill")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                                ) {
-                                    if (gpsBroadcasting && (isLiveGpsActive || isSimulatedGpsMode)) {
-                                        PulsingLiveDot(
-                                            color = if (isSimulatedGpsMode) AmberInTrip else EmeraldAvailable
-                                        )
-                                    }
-                                    Text(
-                                        text = when {
-                                            !gpsBroadcasting -> stringResource(R.string.status_gps_paused)
-                                            isSimulatedGpsMode -> stringResource(R.string.status_gps_sim)
-                                            !hasLocationPerm -> stringResource(R.string.status_gps_denied)
-                                            isLiveGpsActive -> stringResource(R.string.status_gps_live)
-                                            else -> stringResource(R.string.status_gps_searching)
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = pillFg,
-                                        maxLines = 1
                                     )
                                 }
                             }
@@ -239,6 +216,8 @@ fun DriverOverlay(
                                             fontWeight = FontWeight.Bold
                                         ),
                                         color = AmberDeep,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
@@ -250,7 +229,7 @@ fun DriverOverlay(
                             IconButton(
                                 onClick = onRequestLocationPermission,
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .testTag("enable_real_gps_button")
                             ) {
                                 Icon(
@@ -263,7 +242,7 @@ fun DriverOverlay(
                             IconButton(
                                 onClick = onToggleSimulateGps,
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .testTag("simulate_gps_button")
                             ) {
                                 Icon(
@@ -276,7 +255,7 @@ fun DriverOverlay(
                             IconButton(
                                 onClick = onSignOutClick,
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .testTag("sign_out_button")
                             ) {
                                 Icon(
@@ -284,6 +263,104 @@ fun DriverOverlay(
                                     contentDescription = stringResource(R.string.desc_sign_out),
                                     tint = InkPrimary,
                                     modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Row 2: Driver Name (tap to edit details) + Full Untruncated GPS Telemetry Pill
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    draftUnit = unitId
+                                    draftDriver = driverName
+                                    isFirstSetupDialog = false
+                                    showEditIdentityDialog = true
+                                }
+                                .padding(vertical = 2.dp)
+                                .testTag("edit_driver_name_row")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null,
+                                tint = InkSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = driverName,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = InkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = stringResource(R.string.cta_edit_profile),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = AppleBlue,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        // GPS Live / Acquiring / Allow GPS / Sim GPS / GPS Off Indicator Pill
+                        val gpsBroadcasting = currentStatus != AmbulanceStatus.OFFLINE
+                        val pillBg = when {
+                            !gpsBroadcasting -> OfflineSlateSoft
+                            isSimulatedGpsMode -> AmberSoft
+                            !hasLocationPerm -> CriticalRed.copy(alpha = 0.14f)
+                            isLiveGpsActive -> EmeraldSoft
+                            else -> AppleBlueSoft
+                        }
+                        val pillFg = when {
+                            !gpsBroadcasting -> OfflineSlate
+                            isSimulatedGpsMode -> AmberDeep
+                            !hasLocationPerm -> CriticalRed
+                            isLiveGpsActive -> EmeraldDeep
+                            else -> AppleBlue
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = pillBg,
+                            modifier = Modifier
+                                .clickable { onRequestLocationPermission() }
+                                .testTag("gps_status_pill")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                if (gpsBroadcasting && (isLiveGpsActive || isSimulatedGpsMode)) {
+                                    PulsingLiveDot(
+                                        color = if (isSimulatedGpsMode) AmberInTrip else EmeraldAvailable
+                                    )
+                                }
+                                Text(
+                                    text = when {
+                                        !gpsBroadcasting -> stringResource(R.string.status_gps_paused)
+                                        isSimulatedGpsMode -> stringResource(R.string.status_gps_sim)
+                                        !hasLocationPerm -> stringResource(R.string.status_gps_denied)
+                                        isLiveGpsActive -> stringResource(R.string.status_gps_live)
+                                        else -> stringResource(R.string.status_gps_searching)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = pillFg,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -453,6 +530,71 @@ fun DriverOverlay(
                         }
                     }
 
+                    // Background dispatch listening status row when online in live cloud mode
+                    if (!isGuestMode && currentStatus != AmbulanceStatus.OFFLINE) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (!hasNotificationPerm) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = AmberSoft,
+                                    border = BorderStroke(1.dp, AmberInTrip.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .clickable { onRequestNotificationPermission() }
+                                        .testTag("enable_bg_alerts_pill")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.NotificationsActive,
+                                            contentDescription = null,
+                                            tint = AmberDeep,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.status_bg_enable_alerts),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = AmberDeep,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            } else if (isBackgroundDutyActive) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = EmeraldSoft,
+                                    modifier = Modifier.testTag("bg_duty_active_pill")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        PulsingLiveDot(color = EmeraldAvailable)
+                                        Text(
+                                            text = stringResource(R.string.status_bg_active),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = EmeraldDeep,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Guest Demo Mode quick-test chip (never shown in live cloud mode)
                     if (isGuestMode) {
                         Surface(
@@ -501,36 +643,43 @@ fun DriverOverlay(
         }
     }
 
-    // Edit Unit ID & Driver Name Dialog
+    // Post-Login Driver Profile & Unit Details Dialog
     if (showEditIdentityDialog) {
+        val unitSuggestions = remember(defaultPersonalUnitId) {
+            (listOf(defaultPersonalUnitId) + DriverPreferences.PRESET_UNITS).distinct().take(4)
+        }
         AlertDialog(
-            onDismissRequest = { showEditIdentityDialog = false },
-            title = { Text(stringResource(R.string.dialog_edit_identity_title)) },
+            onDismissRequest = {
+                showEditIdentityDialog = false
+                if (isFirstSetupDialog) onDismissInitialProfileSetup()
+            },
+            title = {
+                Text(
+                    text = if (isFirstSetupDialog) {
+                        stringResource(R.string.dialog_setup_profile_title)
+                    } else {
+                        stringResource(R.string.dialog_edit_identity_title)
+                    }
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        DriverPreferences.PRESET_UNITS.forEach { preset ->
-                            FilterChip(
-                                selected = draftUnit.equals(preset, ignoreCase = true),
-                                onClick = { if (!hasActiveMission) draftUnit = preset },
-                                enabled = !hasActiveMission,
-                                label = {
-                                    Text(
-                                        text = preset.removePrefix("1990-"),
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = AppleBlueSoft,
-                                    selectedLabelColor = AppleBlue
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                    if (isFirstSetupDialog) {
+                        Text(
+                            text = stringResource(R.string.dialog_setup_profile_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSecondary
+                        )
                     }
+                    OutlinedTextField(
+                        value = draftDriver,
+                        onValueChange = { draftDriver = it.take(60) },
+                        label = { Text(stringResource(R.string.label_driver_name)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dialog_driver_name_input")
+                    )
                     OutlinedTextField(
                         value = draftUnit,
                         onValueChange = { draftUnit = it.uppercase().take(24) },
@@ -541,15 +690,31 @@ fun DriverOverlay(
                             .fillMaxWidth()
                             .testTag("dialog_unit_input")
                     )
-                    OutlinedTextField(
-                        value = draftDriver,
-                        onValueChange = { draftDriver = it.take(60) },
-                        label = { Text(stringResource(R.string.label_driver_name)) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dialog_driver_name_input")
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        unitSuggestions.forEach { preset ->
+                            FilterChip(
+                                selected = draftUnit.equals(preset, ignoreCase = true),
+                                onClick = { if (!hasActiveMission) draftUnit = preset },
+                                enabled = !hasActiveMission,
+                                label = {
+                                    Text(
+                                        text = preset.removePrefix("1990-"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AppleBlueSoft,
+                                    selectedLabelColor = AppleBlue
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -564,8 +729,19 @@ fun DriverOverlay(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showEditIdentityDialog = false }) {
-                    Text(stringResource(R.string.cta_cancel))
+                TextButton(
+                    onClick = {
+                        showEditIdentityDialog = false
+                        if (isFirstSetupDialog) onDismissInitialProfileSetup()
+                    }
+                ) {
+                    Text(
+                        text = if (isFirstSetupDialog) {
+                            stringResource(R.string.cta_skip)
+                        } else {
+                            stringResource(R.string.cta_cancel)
+                        }
+                    )
                 }
             }
         )
